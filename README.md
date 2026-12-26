@@ -235,6 +235,25 @@ There is nothing else to do, the account should sync properly now with the exist
 
 The sync process should run normally again.
 
+## Adding a New Account to an Existing Login
+
+If you open another account at a bank you have already linked, add it to the existing
+link rather than running `--link-account` again. Linking the same login twice creates a
+second Plaid item, and the transactions you already have can come back under new ids.
+
+Run the update process for the existing login:
+
+```
+$ ./plaid-sync.py -c config/sandbox --update-account 'Test Chase'
+```
+
+Plaid will ask which accounts to share. Select the new account and **keep the existing
+ones selected**: Plaid stops sharing any account you leave unchecked. This applies when
+you are only refreshing credentials, too.
+
+The new account is included from the next sync. If the section has an `accounts` entry,
+add the new account's mask there as well, or it will be filtered out.
+
 # WARNINGS
 
 When linking/setting up a new account, your public token (temporary) and access token (permanent) cannot be recovered if lost. I've taken care to show them to you during this process in both the browser and the command line so you can recover the flow if 
