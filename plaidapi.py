@@ -10,6 +10,7 @@ from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
+from plaid.model.link_token_create_request_update import LinkTokenCreateRequestUpdate
 from plaid.model.link_token_transactions import LinkTokenTransactions
 from plaid.model.item_get_request import ItemGetRequest
 from plaid.model.country_code import CountryCode
@@ -238,6 +239,11 @@ class PlaidAPI:
         # if updating an existing account, the products field is not allowed
         if access_token:
             req_data["access_token"] = access_token
+            # Show the account picker, so an account opened since linking can be
+            # added to this item. Accounts left unchecked stop being shared.
+            req_data["update"] = LinkTokenCreateRequestUpdate(
+                account_selection_enabled=True
+            )
         else:
             req_data["products"] = [Products("transactions")]
 
