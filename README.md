@@ -7,8 +7,12 @@
 The data can be easily queried using SQLite JSON query syntax, so this could be used as part of a standard personal finance workflow. Determine how often you eat out, how
 much you spend on groceries, when was the last time you shopped at a particular store.
 
-My particular use-case is to process the resulting trasansactions into a 
+My particular use-case is to process the resulting transactions into a 
 [beancount](http://furius.ca/beancount/) journal file for use with [Fava](https://beancount.github.io/fava/) as well as the beancount Python API for custom reporting/charting.
+
+## Alternatives
+
+- some of us have switched to https://beta-bridge.simplefin.org/ (paid) while others continue to use `plaid-sync` as it is free
 
 ## Plaid
 
