@@ -521,10 +521,18 @@ def wait_for_hosted_link(
     webbrowser.open(hosted_link.url)
     print("Waiting for Plaid Link to complete in your browser (Ctrl+C to cancel)...")
 
+    started_logged = False
     try:
         while True:
             outcome = plaid.get_link_session_outcome(hosted_link.link_token)
+            if outcome.started and not started_logged:
+                print("Browser session started...")
+                started_logged = True
             if outcome.finished:
+                if outcome.institution_name:
+                    print(f"Institution: {outcome.institution_name}")
+                if outcome.accounts:
+                    print(f"Accounts: {', '.join(outcome.accounts)}")
                 return outcome
             time.sleep(poll_interval)
     except KeyboardInterrupt:
@@ -562,10 +570,17 @@ def update_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: s
             additional_consented_products=extra_products,
         )
 
+        print(
+            "This will prompt you for updated credentials or account selections in your browser. "
+            "You can safely close the browser window once the process completes.\n"
+        )
+
         outcome = wait_for_hosted_link(plaid, hosted_link)
 
         if outcome.error_message:
             print(f"\nUpdate did not complete: {outcome.error_message}")
+            if outcome.link_session_id:
+                print(f"Link session ID: {outcome.link_session_id}")
             print("This is OK. You can try syncing to confirm, or")
             print("retry the update process. The account data/link")
             print("is not lost.")
@@ -620,6 +635,8 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
             print(
                 "Plaid Link process did not return a public token to exchange for a permanent token."
             )
+        if outcome.link_session_id:
+            print(f"Link session ID: {outcome.link_session_id}")
         sys.exit(1)
 
     public_token = outcome.public_token
@@ -645,7 +662,14 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
     print("")
 
     print("Saving new link to configuration file")
-    cfg.add_account(account_name, access_token)
+    try:
+        cfg.add_account(account_name, access_token)
+    except Exception as ex:
+        print("**** WARNING ****")
+        print(f"Failed to save access token to configuration file: {ex}\n")
+        print("Add the following section to your configuration file manually so the link is not lost:")
+        print(f"\n[{account_name}]\naccess_token = {access_token}\n")
+        sys.exit(1)
 
     print("")
     print(f"{account_name} is linked and is ready to sync.")

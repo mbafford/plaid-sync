@@ -205,7 +205,11 @@ class HostedLink(NamedTuple):
 
 class LinkSessionOutcome(NamedTuple):
     finished: bool
+    started: bool = False
+    link_session_id: Optional[str] = None
     public_token: Optional[str] = None
+    institution_name: Optional[str] = None
+    accounts: tuple[str, ...] = ()
     error_message: Optional[str] = None
 
 
@@ -295,26 +299,54 @@ class PlaidAPI:
         sessions = response.get("link_sessions") or []
         for session in reversed(sessions):
             if session.get("finished_at") is None:
-                continue
+                return LinkSessionOutcome(
+                    finished=False,
+                    started=session.get("started_at") is not None,
+                    link_session_id=session.get("link_session_id"),
+                )
 
             public_token = None
+            institution_name = None
+            accounts = []
             results = session.get("results") or {}
             item_add_results = results.get("item_add_results") or []
             if item_add_results:
-                public_token = item_add_results[0].get("public_token")
+                item = item_add_results[0]
+                public_token = item.get("public_token")
+                institution = item.get("institution")
+                if institution:
+                    institution_name = institution.get("name")
+                for acct in item.get("accounts") or []:
+                    label = acct.get("name") or acct.get("id")
+                    mask = acct.get("mask")
+                    if mask:
+                        label = f"{label} (...{mask})"
+                    accounts.append(label)
             elif session.get("on_success"):
-                public_token = session["on_success"].get("public_token")
+                on_success = session["on_success"]
+                public_token = on_success.get("public_token")
+                metadata = on_success.get("metadata")
+                if metadata:
+                    institution = metadata.get("institution")
+                    if institution:
+                        institution_name = institution.get("name")
+                    for acct in metadata.get("accounts") or []:
+                        label = acct.get("name") or acct.get("id")
+                        mask = acct.get("mask")
+                        if mask:
+                            label = f"{label} (...{mask})"
+                        accounts.append(label)
 
             error_message = None
             exit_info = session.get("exit")
             if exit_info:
                 err = exit_info.get("error")
                 if err:
-                    error_message = (
-                        err.get("display_message")
-                        or err.get("error_message")
-                        or err.get("error_code")
-                    )
+                    parts = [
+                        err.get("error_code"),
+                        err.get("display_message") or err.get("error_message"),
+                    ]
+                    error_message = ": ".join(p for p in parts if p)
                 elif not public_token:
                     error_message = "Link session exited before completion."
             elif session.get("on_exit") and not public_token:
@@ -322,7 +354,11 @@ class PlaidAPI:
 
             return LinkSessionOutcome(
                 finished=True,
+                started=session.get("started_at") is not None,
+                link_session_id=session.get("link_session_id"),
                 public_token=public_token,
+                institution_name=institution_name,
+                accounts=tuple(accounts),
                 error_message=error_message,
             )
 
