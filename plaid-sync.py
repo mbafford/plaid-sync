@@ -3,12 +3,14 @@
 import argparse
 import datetime
 import sys
+import time
+import webbrowser
 from collections import namedtuple
 
 import config
 import plaidapi
 import transactionsdb
-from plaidapi import PlaidAccountUpdateNeeded, PlaidError
+from plaidapi import HostedLink, LinkSessionOutcome, PlaidAccountUpdateNeeded, PlaidError
 
 
 def parse_options():
@@ -508,6 +510,36 @@ def try_get_tqdm():
         return None
 
 
+def wait_for_hosted_link(
+    plaid: plaidapi.PlaidAPI,
+    hosted_link: HostedLink,
+    poll_interval: float = 2.0,
+) -> LinkSessionOutcome:
+    """Open the Hosted Link URL and poll Plaid until the session finishes."""
+    print("Open the following page in your browser to continue:")
+    print(f"    {hosted_link.url}")
+    webbrowser.open(hosted_link.url)
+    print("Waiting for Plaid Link to complete in your browser (Ctrl+C to cancel)...")
+
+    started_logged = False
+    try:
+        while True:
+            outcome = plaid.get_link_session_outcome(hosted_link.link_token)
+            if outcome.started and not started_logged:
+                print("Browser session started...")
+                started_logged = True
+            if outcome.finished:
+                if outcome.institution_name:
+                    print(f"Institution: {outcome.institution_name}")
+                if outcome.accounts:
+                    print(f"Accounts: {', '.join(outcome.accounts)}")
+                return outcome
+            time.sleep(poll_interval)
+    except KeyboardInterrupt:
+        print("\nKeyboard interrupt received, exiting.")
+        sys.exit(0)
+
+
 def update_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str):
     try:
         print("Starting account update process for [%s]" % account_name)
@@ -532,37 +564,33 @@ def update_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: s
         if extra_products:
             print("Also requesting consent for: %s" % ", ".join(extra_products))
 
-        link_token = plaid.get_link_token(
+        hosted_link = plaid.get_link_token(
             access_token=cfg.get_account_access_token(account_name),
             days_requested=cfg.get_days_requested(),
             additional_consented_products=extra_products,
         )
 
-        import webserver
-
-        plaid_response = webserver.serve(
-            env=cfg.environment,
-            clientName="plaid-sync",
-            pageTitle="Update Account Credentials",
-            type="update",
-            accountName=account_name,
-            token=link_token,
-            ssl_config=cfg.get_ssl_config(),
+        print(
+            "This will prompt you for updated credentials or account selections in your browser. "
+            "You can safely close the browser window once the process completes.\n"
         )
 
-        if "public_token" not in plaid_response:
-            print("No public token returned in the response.")
-            print("The update process may not have been successful.")
-            print("")
+        outcome = wait_for_hosted_link(plaid, hosted_link)
+
+        if outcome.error_message:
+            print(f"\nUpdate did not complete: {outcome.error_message}")
+            if outcome.link_session_id:
+                print(f"Link session ID: {outcome.link_session_id}")
             print("This is OK. You can try syncing to confirm, or")
             print("retry the update process. The account data/link")
             print("is not lost.")
             sys.exit(1)
 
-        public_token = plaid_response["public_token"]
-        print("")
-        print(f"Public token obtained [{public_token}].")
-        print("")
+        if outcome.public_token:
+            print(f"\nPublic token obtained [{outcome.public_token}].\n")
+        else:
+            print("\nAccount update completed.\n")
+
         print(
             "There is nothing else to do, the account should sync "
             "properly now with the existing credentials."
@@ -585,41 +613,36 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
     # need the special token to initiate a link attempt
     # A new account has no config section yet, so only the [plaid-sync] default
     # applies here; per-account extras take effect on a later --update-account.
-    link_token = plaid.get_link_token(
+    hosted_link = plaid.get_link_token(
         days_requested=cfg.get_days_requested(),
         additional_consented_products=cfg.get_additional_consented_products(account_name),
     )
 
-    import webserver
-
-    plaid_response = webserver.serve(
-        env=cfg.environment,
-        clientName="plaid-sync",
-        pageTitle="Link New Account",
-        type="link",
-        accountName=account_name,
-        token=link_token,
-        ssl_config=cfg.get_ssl_config(),
+    print(f"Linking new account [{account_name}] through Plaid Hosted Link.")
+    print(
+        "Make sure you save the public token returned until the account is fully linked. "
+        "The token cannot be recovered if lost, and will count against any limits your account may have."
     )
+    print()
 
-    if "public_token" not in plaid_response:
+    outcome = wait_for_hosted_link(plaid, hosted_link)
+
+    if outcome.error_message or not outcome.public_token:
         print("**** WARNING ****")
-        print(
-            "Plaid Link process did not return a public token to exchange for a permanent token."
-        )
-        print(
-            "If the process did complete, you may be able to recover the public token from the browser."
-        )
-        print(
-            "Check the webpage for the public token, and if you see it in the JSON response, re-run this"
-        )
-        print("command with:")
-        print("--link-account '%s' --link-account-token '<TOKEN>" % account_name)
+        if outcome.error_message:
+            print(f"Plaid Link exited: {outcome.error_message}")
+        else:
+            print(
+                "Plaid Link process did not return a public token to exchange for a permanent token."
+            )
+        if outcome.link_session_id:
+            print(f"Link session ID: {outcome.link_session_id}")
         sys.exit(1)
 
-    public_token = plaid_response["public_token"]
+    public_token = outcome.public_token
     print("")
     print(f"Public token obtained [{public_token}]. Exchanging for access token.")
+    print("The above credentials cannot be retrieved again, if not exchanged/saved.")
 
     try:
         exchange_response = plaid.exchange_public_token(public_token)
@@ -627,10 +650,10 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
         print("**** WARNING ****")
         print("Error exchanging Plaid public token for access token.")
         print("")
-        print(ex)
+        print(f"Public token: {public_token}")
+        print("The above credentials cannot be retrieved again, if not exchanged/saved.")
         print("")
-        print("You can attempt the exchange again by re-runnning this command with:")
-        print("--link-account '%s' --link-account-token '<TOKEN>" % account_name)
+        print(ex)
         sys.exit(1)
 
     access_token = exchange_response
@@ -639,7 +662,14 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
     print("")
 
     print("Saving new link to configuration file")
-    cfg.add_account(account_name, access_token)
+    try:
+        cfg.add_account(account_name, access_token)
+    except Exception as ex:
+        print("**** WARNING ****")
+        print(f"Failed to save access token to configuration file: {ex}\n")
+        print("Add the following section to your configuration file manually so the link is not lost:")
+        print(f"\n[{account_name}]\naccess_token = {access_token}\n")
+        sys.exit(1)
 
     print("")
     print(f"{account_name} is linked and is ready to sync.")

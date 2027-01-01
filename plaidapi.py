@@ -5,12 +5,16 @@ import datetime
 
 import plaid
 from plaid.api import plaid_api
-from typing import Optional, List
+from typing import NamedTuple, Optional, List
 from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
+from plaid.model.link_token_create_hosted_link import (
+    LinkTokenCreateHostedLink,
+)
 from plaid.model.link_token_create_request_update import LinkTokenCreateRequestUpdate
+from plaid.model.link_token_get_request import LinkTokenGetRequest
 from plaid.model.link_token_transactions import LinkTokenTransactions
 from plaid.model.item_get_request import ItemGetRequest
 from plaid.model.country_code import CountryCode
@@ -194,6 +198,21 @@ class PlaidAccountUpdateNeeded(PlaidError):
     pass
 
 
+class HostedLink(NamedTuple):
+    link_token: str
+    url: str
+
+
+class LinkSessionOutcome(NamedTuple):
+    finished: bool
+    started: bool = False
+    link_session_id: Optional[str] = None
+    public_token: Optional[str] = None
+    institution_name: Optional[str] = None
+    accounts: tuple[str, ...] = ()
+    error_message: Optional[str] = None
+
+
 class PlaidAPI:
     def __init__(
         self, client_id: str, secret: str, environment: str, suppress_warnings=True
@@ -215,16 +234,13 @@ class PlaidAPI:
     @wrap_plaid_error
     def get_link_token(self, access_token=None, user_id="user",
                        days_requested=None,
-                       additional_consented_products=None) -> str:
+                       additional_consented_products=None) -> HostedLink:
         """
-        Calls the /link/token/create workflow, which returns an access token
-        which can be used to initate the account linking process or, if an access_token
-        is provided, to update an existing linked account.
+        Calls the /link/token/create workflow with Hosted Link enabled, returning
+        the link_token (for polling /link/token/get) and the hosted_link_url to
+        open in a browser.
 
-        This token is used by the web-browser/JavaScript API to exchange for a public
-        token to finalize the linking process.
-
-        https://plaid.com/docs/api/tokens/#token-exchange-flow
+        https://plaid.com/docs/link/hosted-link/
         """
 
         user = LinkTokenCreateRequestUser(client_user_id=user_id)
@@ -234,6 +250,7 @@ class PlaidAPI:
             "country_codes": [CountryCode("US")],
             "language": "en",
             "user": user,
+            "hosted_link": LinkTokenCreateHostedLink(),
         }
 
         # if updating an existing account, the products field is not allowed
@@ -264,7 +281,88 @@ class PlaidAPI:
 
         req = LinkTokenCreateRequest(**req_data)
         response = self.client.link_token_create(req)
-        return response["link_token"]
+        hosted_link_url = response.get("hosted_link_url")
+        if not hosted_link_url:
+            raise RuntimeError(
+                "Plaid did not return a hosted_link_url. "
+                "Ensure Hosted Link is enabled in your Plaid Dashboard."
+            )
+        return HostedLink(link_token=response["link_token"], url=hosted_link_url)
+
+    @wrap_plaid_error
+    def get_link_session_outcome(self, link_token: str) -> LinkSessionOutcome:
+        """
+        Poll /link/token/get for the status of a Hosted Link session.
+        """
+        req = LinkTokenGetRequest(link_token=link_token)
+        response = self.client.link_token_get(req)
+        sessions = response.get("link_sessions") or []
+        for session in reversed(sessions):
+            if session.get("finished_at") is None:
+                return LinkSessionOutcome(
+                    finished=False,
+                    started=session.get("started_at") is not None,
+                    link_session_id=session.get("link_session_id"),
+                )
+
+            public_token = None
+            institution_name = None
+            accounts = []
+            results = session.get("results") or {}
+            item_add_results = results.get("item_add_results") or []
+            if item_add_results:
+                item = item_add_results[0]
+                public_token = item.get("public_token")
+                institution = item.get("institution")
+                if institution:
+                    institution_name = institution.get("name")
+                for acct in item.get("accounts") or []:
+                    label = acct.get("name") or acct.get("id")
+                    mask = acct.get("mask")
+                    if mask:
+                        label = f"{label} (...{mask})"
+                    accounts.append(label)
+            elif session.get("on_success"):
+                on_success = session["on_success"]
+                public_token = on_success.get("public_token")
+                metadata = on_success.get("metadata")
+                if metadata:
+                    institution = metadata.get("institution")
+                    if institution:
+                        institution_name = institution.get("name")
+                    for acct in metadata.get("accounts") or []:
+                        label = acct.get("name") or acct.get("id")
+                        mask = acct.get("mask")
+                        if mask:
+                            label = f"{label} (...{mask})"
+                        accounts.append(label)
+
+            error_message = None
+            exit_info = session.get("exit")
+            if exit_info:
+                err = exit_info.get("error")
+                if err:
+                    parts = [
+                        err.get("error_code"),
+                        err.get("display_message") or err.get("error_message"),
+                    ]
+                    error_message = ": ".join(p for p in parts if p)
+                elif not public_token:
+                    error_message = "Link session exited before completion."
+            elif session.get("on_exit") and not public_token:
+                error_message = "Link session exited before completion."
+
+            return LinkSessionOutcome(
+                finished=True,
+                started=session.get("started_at") is not None,
+                link_session_id=session.get("link_session_id"),
+                public_token=public_token,
+                institution_name=institution_name,
+                accounts=tuple(accounts),
+                error_message=error_message,
+            )
+
+        return LinkSessionOutcome(finished=False)
 
     @wrap_plaid_error
     def exchange_public_token(self, public_token: str) -> str:
