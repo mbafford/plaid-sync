@@ -31,7 +31,7 @@ have to go through some more hoops to set up.
 Specifically, you have to use the [Plaid Link API](https://plaid.com/docs/link/), and run that in a web browser. That the uses iframes to isolate the credentials updates to
 just Plaid's servers/code. 
 
-This program incorporates a very simple webserver to handle the Plaid Link portion. This is only needed when setting up a new account, or when an existing account needs a credentials refresh. In my experience, the credentials refresh is going to happen periodically - one bank has a 90 day policy, another needed it after I was locked out of my account due to invalid login attempts. 
+This program uses [Plaid Hosted Link](https://plaid.com/docs/link/hosted-link/) to handle the Plaid Link portion in your browser. This is only needed when setting up a new account, or when an existing account needs a credentials refresh. In my experience, the credentials refresh is going to happen periodically - one bank has a 90 day policy, another needed it after I was locked out of my account due to invalid login attempts. 
 
 ## Limitations
 
@@ -90,7 +90,7 @@ Once you've set up the basic credentials, run through linking a new account:
 $ ./plaid-sync.py -c config/sandbox --link-account 'Test Chase'
 
 Open the following page in your browser to continue:
-    http://127.0.0.1:4583/link.html
+    https://secure.plaid.com/hl/...
 ```
 
 Open the above link, follow the instructions (click the button, find your bank, enter credentials).
@@ -226,7 +226,7 @@ $ ./plaid-sync.py -c config/sandbox --update 'Test Chase'
 Starting account update process for [Test Chase]
 
 Open the following page in your browser to continue:
-    http://127.0.0.1:4583/link.html
+    https://secure.plaid.com/hl/...
 ```
 
 Open the page in your browser, click the button, enter new credentials, return to the console, confirm the process completed:

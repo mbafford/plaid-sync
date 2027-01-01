@@ -5,12 +5,16 @@ import datetime
 
 import plaid
 from plaid.api import plaid_api
-from typing import Optional, List
+from typing import NamedTuple, Optional, List
 from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
+from plaid.model.link_token_create_request_hosted_link import (
+    LinkTokenCreateRequestHostedLink,
+)
 from plaid.model.link_token_create_request_update import LinkTokenCreateRequestUpdate
+from plaid.model.link_token_get_request import LinkTokenGetRequest
 from plaid.model.link_token_transactions import LinkTokenTransactions
 from plaid.model.item_get_request import ItemGetRequest
 from plaid.model.country_code import CountryCode
@@ -194,6 +198,17 @@ class PlaidAccountUpdateNeeded(PlaidError):
     pass
 
 
+class HostedLink(NamedTuple):
+    link_token: str
+    url: str
+
+
+class LinkSessionOutcome(NamedTuple):
+    finished: bool
+    public_token: Optional[str] = None
+    error_message: Optional[str] = None
+
+
 class PlaidAPI:
     def __init__(
         self, client_id: str, secret: str, environment: str, suppress_warnings=True
@@ -215,16 +230,13 @@ class PlaidAPI:
     @wrap_plaid_error
     def get_link_token(self, access_token=None, user_id="user",
                        days_requested=None,
-                       additional_consented_products=None) -> str:
+                       additional_consented_products=None) -> HostedLink:
         """
-        Calls the /link/token/create workflow, which returns an access token
-        which can be used to initate the account linking process or, if an access_token
-        is provided, to update an existing linked account.
+        Calls the /link/token/create workflow with Hosted Link enabled, returning
+        the link_token (for polling /link/token/get) and the hosted_link_url to
+        open in a browser.
 
-        This token is used by the web-browser/JavaScript API to exchange for a public
-        token to finalize the linking process.
-
-        https://plaid.com/docs/api/tokens/#token-exchange-flow
+        https://plaid.com/docs/link/hosted-link/
         """
 
         user = LinkTokenCreateRequestUser(client_user_id=user_id)
@@ -234,6 +246,7 @@ class PlaidAPI:
             "country_codes": [CountryCode("US")],
             "language": "en",
             "user": user,
+            "hosted_link": LinkTokenCreateRequestHostedLink(),
         }
 
         # if updating an existing account, the products field is not allowed
@@ -264,7 +277,56 @@ class PlaidAPI:
 
         req = LinkTokenCreateRequest(**req_data)
         response = self.client.link_token_create(req)
-        return response["link_token"]
+        hosted_link_url = response.get("hosted_link_url")
+        if not hosted_link_url:
+            raise RuntimeError(
+                "Plaid did not return a hosted_link_url. "
+                "Ensure Hosted Link is enabled in your Plaid Dashboard."
+            )
+        return HostedLink(link_token=response["link_token"], url=hosted_link_url)
+
+    @wrap_plaid_error
+    def get_link_session_outcome(self, link_token: str) -> LinkSessionOutcome:
+        """
+        Poll /link/token/get for the status of a Hosted Link session.
+        """
+        req = LinkTokenGetRequest(link_token=link_token)
+        response = self.client.link_token_get(req)
+        sessions = response.get("link_sessions") or []
+        for session in reversed(sessions):
+            if session.get("finished_at") is None:
+                continue
+
+            public_token = None
+            results = session.get("results") or {}
+            item_add_results = results.get("item_add_results") or []
+            if item_add_results:
+                public_token = item_add_results[0].get("public_token")
+            elif session.get("on_success"):
+                public_token = session["on_success"].get("public_token")
+
+            error_message = None
+            exit_info = session.get("exit")
+            if exit_info:
+                err = exit_info.get("error")
+                if err:
+                    error_message = (
+                        err.get("display_message")
+                        or err.get("error_message")
+                        or err.get("error_code")
+                    )
+                elif not public_token:
+                    error_message = "Link session exited before completion."
+            elif session.get("on_exit") and not public_token:
+                error_message = "Link session exited before completion."
+
+            return LinkSessionOutcome(
+                finished=True,
+                public_token=public_token,
+                error_message=error_message,
+            )
+
+        return LinkSessionOutcome(finished=False)
 
     @wrap_plaid_error
     def exchange_public_token(self, public_token: str) -> str:
