@@ -10,8 +10,8 @@ from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
-from plaid.model.link_token_create_request_hosted_link import (
-    LinkTokenCreateRequestHostedLink,
+from plaid.model.link_token_create_hosted_link import (
+    LinkTokenCreateHostedLink,
 )
 from plaid.model.link_token_create_request_update import LinkTokenCreateRequestUpdate
 from plaid.model.link_token_get_request import LinkTokenGetRequest
@@ -246,7 +246,7 @@ class PlaidAPI:
             "country_codes": [CountryCode("US")],
             "language": "en",
             "user": user,
-            "hosted_link": LinkTokenCreateRequestHostedLink(),
+            "hosted_link": LinkTokenCreateHostedLink(),
         }
 
         # if updating an existing account, the products field is not allowed
