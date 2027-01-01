@@ -603,6 +603,13 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
         additional_consented_products=cfg.get_additional_consented_products(account_name),
     )
 
+    print(f"Linking new account [{account_name}] through Plaid Hosted Link.")
+    print(
+        "Make sure you save the public token returned until the account is fully linked. "
+        "The token cannot be recovered if lost, and will count against any limits your account may have."
+    )
+    print()
+
     outcome = wait_for_hosted_link(plaid, hosted_link)
 
     if outcome.error_message or not outcome.public_token:
@@ -618,12 +625,16 @@ def link_account(cfg: config.Config, plaid: plaidapi.PlaidAPI, account_name: str
     public_token = outcome.public_token
     print("")
     print(f"Public token obtained [{public_token}]. Exchanging for access token.")
+    print("The above credentials cannot be retrieved again, if not exchanged/saved.")
 
     try:
         exchange_response = plaid.exchange_public_token(public_token)
     except PlaidError as ex:
         print("**** WARNING ****")
         print("Error exchanging Plaid public token for access token.")
+        print("")
+        print(f"Public token: {public_token}")
+        print("The above credentials cannot be retrieved again, if not exchanged/saved.")
         print("")
         print(ex)
         sys.exit(1)
